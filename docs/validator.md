@@ -152,9 +152,27 @@ HERALD_EXPECTED_CONSENSUS_FP=
 ```
 `chmod 600 .env`.
 
-### 4.3 Run
+### 4.3 Import the operational wallet once
+
+Keep the coldkey private file offline. The validator container needs only its hotkey plus the two
+public files. On first boot, provide them as Compose file secrets; they are copied into the
+persistent `validator_state` volume and the secret mounts can then be removed:
+
 ```bash
-docker compose --profile validator up -d --build validator
+export HERALD_HOTKEY_FILE=/secure/herald/wallets/herald_vali/hotkeys/v1
+export HERALD_HOTKEYPUB_FILE=/secure/herald/wallets/herald_vali/hotkeys/v1pub.txt
+export HERALD_COLDKEYPUB_FILE=/secure/herald/wallets/herald_vali/coldkeypub.txt
+
+docker compose -f docker-compose.yml -f deploy/docker-compose.wallet-files.yml \
+  --profile validator up -d --build validator
+unset HERALD_HOTKEY_FILE HERALD_HOTKEYPUB_FILE HERALD_COLDKEYPUB_FILE
+```
+
+Never point these variables at the private `coldkey` file or put key bytes in `.env`.
+
+### 4.4 Run
+```bash
+docker compose --profile validator up -d validator
 docker compose --profile validator logs -f validator
 # bare-metal alternative: ./scripts/setup_env.sh && ./scripts/run_validator.sh   (venv + pm2)
 ```
@@ -187,9 +205,8 @@ validator bootstrap can lower it to 1, but raise it to ≥2 once independent val
 
 ## 7. Troubleshooting (real gotchas)
 
-- **`ModuleNotFoundError: No module named 'core'`** — the Dockerfile `pip install -e .` runs before
-  `core/`/`neurons/` are copied, so they aren't registered. Set `PYTHONPATH=/app` (already in the
-  provided compose).
+- **`ModuleNotFoundError: No module named 'core'`** — use the provided image/Compose model, which
+  installs Herald non-editably and places `/app` on `PYTHONPATH` for the validator.
 - **Startup hangs silently** — with a TTY and no `WANDB_API_KEY`, `wandb.init()` blocks on a login
   prompt. Set `WANDB_MODE=disabled` (or provide a key).
 - **Runs but never publishes a snapshot** — scoring only fires when `self.step % VALIDATOR_STEPS_INTERVAL == 0`

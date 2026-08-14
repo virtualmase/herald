@@ -2,12 +2,48 @@
 
 from typing import Callable, Dict, List
 
+import bittensor as bt
+
+from herald.commit import matches as commitment_matches
 from herald.validator.utils.config import HERALD_ATTR_MULT, HERALD_ATTR_TEXT_THRESHOLD
 
 from .attribution import Candidate, resolve_attribution, winning_candidates
 from .fetch import fetch as default_fetch
 from .oracle import evaluate_article
 from .textmatch import containment
+from .url import article_id
+
+
+# Bittensor exposes one active commitment per hotkey and Herald pays one article per
+# (outlet, brief) placement. A normal miner therefore has one reveal for its active commitment.
+# Deterministically selecting one validly committed URL prevents a hostile miner from multiplying
+# expensive fetch/search work while preserving the protocol's legitimate path.
+MAX_CLAIMS_PER_ACTIVE_COMMITMENT = 1
+
+
+def _bounded_committed_claims(claims, onchain: str, hotkey: str, briefs_by_id: dict):
+    unique = {}
+    for claim in claims:
+        if claim.brief_id not in briefs_by_id or claim.claimer_hotkey != hotkey:
+            continue
+        pre_hash = getattr(claim, "pre_hash", None) or ""
+        try:
+            committed = commitment_matches(
+                onchain,
+                brief_id=claim.brief_id,
+                target_outlet_id=claim.target_outlet_id,
+                claimer_hotkey=claim.claimer_hotkey,
+                nonce=claim.nonce,
+                bond_atto=claim.bond_atto,
+                version_id=claim.version_id,
+                pre_hash=pre_hash,
+            )
+            aid = article_id(claim.article_url)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if committed:
+            unique.setdefault(aid, claim)
+    return [unique[key] for key in sorted(unique)[:MAX_CLAIMS_PER_ACTIVE_COMMITMENT]]
 
 
 def _demote_text_collisions(candidates: List[Candidate], texts: Dict[int, str]) -> None:
@@ -49,12 +85,17 @@ def _build_candidates(
     for uid, claims in claims_by_uid.items():
         hotkey = hotkey_by_uid.get(uid, "")
         onchain = commitments.get(hotkey, "")
-        relevant = [c for c in claims if c.brief_id in briefs_by_id]
+        relevant = _bounded_committed_claims(claims, onchain, hotkey, briefs_by_id)
         for claim in relevant:
-            result = evaluate_article(
-                claim, onchain, registry, briefs_by_id[claim.brief_id],
-                fetch_fn, search_fn, judge_fn, serving_hotkey=hotkey,
-            )
+            try:
+                result = evaluate_article(
+                    claim, onchain, registry, briefs_by_id[claim.brief_id],
+                    fetch_fn, search_fn, judge_fn, serving_hotkey=hotkey,
+                )
+            except Exception as exc:
+                # One miner-controlled claim must never abort the fleet's entire scoring epoch.
+                bt.logging.warning(f"Rejecting malformed claim from uid {uid}: {exc}")
+                continue
             passed = result.passed
             commit_epoch = commit_index.commit_epoch(hotkey, onchain) if passed else None
             candidate = Candidate(

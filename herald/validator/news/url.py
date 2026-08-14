@@ -26,17 +26,25 @@ def _canon_host(host: str) -> str:
 
 
 def canonicalize(url: str) -> str:
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port  # validates non-numeric and out-of-range ports
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("malformed article URL") from exc
     scheme = parts.scheme.lower()
     host = _canon_host(parts.hostname)
+    if scheme not in ("http", "https") or not host:
+        raise ValueError("article URL must be absolute HTTP(S)")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("article URL must not contain user information")
     bracket = f"[{host}]" if ":" in host else host  # preserve IPv6 brackets
 
     netloc = bracket
-    if parts.port and not (
-        (scheme == "http" and parts.port == 80)
-        or (scheme == "https" and parts.port == 443)
+    if port and not (
+        (scheme == "http" and port == 80)
+        or (scheme == "https" and port == 443)
     ):
-        netloc = f"{bracket}:{parts.port}"
+        netloc = f"{bracket}:{port}"
 
     query_pairs = sorted(
         (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if _keep_param(k)
@@ -57,4 +65,5 @@ def article_id(url: str) -> str:
 
 
 def host_of(url: str) -> str:
-    return _canon_host(urlsplit(url).hostname)  # same normalization as canonicalize()
+    # Canonicalization performs the shared syntax, scheme, credential and port checks.
+    return _canon_host(urlsplit(canonicalize(url)).hostname)

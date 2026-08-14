@@ -1,0 +1,29 @@
+# First-boot wallet import. Invoke this override only after placing the three
+# source files outside the repository and setting the corresponding host paths.
+services:
+  miner:
+    environment:
+      HOTKEY_FILE: /run/secrets/herald_hotkey
+      HOTKEYPUB_FILE: /run/secrets/herald_hotkeypub
+      COLDKEYPUB_FILE: /run/secrets/herald_coldkeypub
+    secrets:
+      - herald_hotkey
+      - herald_hotkeypub
+      - herald_coldkeypub
+  validator:
+    environment:
+      HOTKEY_FILE: /run/secrets/herald_hotkey
+      HOTKEYPUB_FILE: /run/secrets/herald_hotkeypub
+      COLDKEYPUB_FILE: /run/secrets/herald_coldkeypub
+    secrets:
+      - herald_hotkey
+      - herald_hotkeypub
+      - herald_coldkeypub
+
+secrets:
+  herald_hotkey:
+    file: "${HERALD_HOTKEY_FILE:?set HERALD_HOTKEY_FILE to the host hotkey file}"
+  herald_hotkeypub:
+    file: "${HERALD_HOTKEYPUB_FILE:?set HERALD_HOTKEYPUB_FILE to the host hotkey public file}"
+  herald_coldkeypub:
+    file: "${HERALD_COLDKEYPUB_FILE:?set HERALD_COLDKEYPUB_FILE to the host coldkey public file}"

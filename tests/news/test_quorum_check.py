@@ -1,5 +1,8 @@
 from herald.validator.news.quorum_check import validate_payloads
 
+STATE_HASH = "a" * 64
+REGISTRY_HASH = "b" * 48
+
 
 def _requirements():
     return {
@@ -17,7 +20,8 @@ def _requirements():
 def test_confirmed_quorum_requires_expected_articles_miners_rewards_and_economics():
     decision = {
         "epoch": 1052, "status": "confirmed", "attestation_count": 2,
-        "required_attestations": 2,
+        "required_attestations": 2, "state_hash": STATE_HASH,
+        "registry_hash": REGISTRY_HASH, "consensus": "fp",
     }
     articles = [{
         "article_id": "article-1", "hotkey": "miner-1", "brief_id": "brief-1",
@@ -39,7 +43,8 @@ def test_confirmed_quorum_requires_expected_articles_miners_rewards_and_economic
 def test_empty_confirmed_epoch_cannot_pass_content_requirements():
     decision = {
         "epoch": 1052, "status": "confirmed", "attestation_count": 2,
-        "required_attestations": 2,
+        "required_attestations": 2, "state_hash": STATE_HASH,
+        "registry_hash": REGISTRY_HASH, "consensus": "fp",
     }
     errors = validate_payloads(decision, [], [], {}, _requirements())
 
@@ -51,10 +56,40 @@ def test_empty_confirmed_epoch_cannot_pass_content_requirements():
 def test_provisional_or_old_epoch_cannot_pass():
     decision = {
         "epoch": 1051, "status": "provisional", "attestation_count": 1,
-        "required_attestations": 2,
+        "required_attestations": 2, "state_hash": STATE_HASH,
+        "registry_hash": REGISTRY_HASH, "consensus": "fp",
     }
     errors = validate_payloads(decision, [], [], {}, {"target_epoch": 1052})
 
     assert any("status is provisional" in error for error in errors)
     assert any("older than target 1052" in error for error in errors)
     assert any("attestations 1/2" in error for error in errors)
+
+
+def test_client_rejects_fake_single_reporter_quorum_and_bad_integrity_fields():
+    decision = {
+        "epoch": 1052, "status": "confirmed", "attestation_count": 1,
+        "required_attestations": 1, "state_hash": "bad",
+        "registry_hash": "bad", "consensus": "",
+    }
+    errors = validate_payloads(decision, [], [], {}, {"target_epoch": 1052})
+    assert any("below minimum 2" in error for error in errors)
+    assert any("state_hash" in error for error in errors)
+    assert any("registry_hash" in error for error in errors)
+    assert any("consensus" in error for error in errors)
+
+
+def test_client_rejects_duplicate_attestation_reporters():
+    decision = {
+        "epoch": 1052, "status": "confirmed", "attestation_count": 2,
+        "required_attestations": 2, "state_hash": STATE_HASH,
+        "registry_hash": REGISTRY_HASH, "consensus": "fp",
+        "attestations": [
+            {"validator_hotkey": "same", "state_hash": STATE_HASH},
+            {"validator_hotkey": "same", "state_hash": STATE_HASH},
+        ],
+    }
+    errors = validate_payloads(decision, [], [], {}, {
+        "target_epoch": 1052, "articles": [], "miners": [], "briefs": [],
+    })
+    assert any("duplicate reporters" in error for error in errors)

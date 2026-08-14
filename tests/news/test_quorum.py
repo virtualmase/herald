@@ -22,12 +22,31 @@ def test_fetch_quorum_not_met(monkeypatch):
     assert fetch("https://x/a").ok is False  # only 1 of 2 live, need 2
 
 
+def test_fetch_quorum_requires_content_and_terminal_host_agreement(monkeypatch):
+    one = lambda u: (200, u, b"alpha editorial report " * 80)
+    different = lambda u: (200, u, b"unrelated challenge page " * 80)
+    redirected = lambda u: (200, "https://attacker.example/fake", b"alpha editorial report " * 80)
+    monkeypatch.setattr(fetchmod, "HERALD_QUORUM_THRESHOLD", 2)
+    monkeypatch.setattr(fetchmod, "_providers", lambda *args, **kwargs: [one, different])
+    assert fetch("https://x/content-disagreement").ok is False
+    monkeypatch.setattr(fetchmod, "_providers", lambda *args, **kwargs: [one, redirected])
+    assert fetch("https://x/host-disagreement").ok is False
+
+
 def test_fetch_quorum_threshold_one_tolerates_one_failure(monkeypatch):
     live = lambda u: (200, u, b"x" * 1000)
     dead = lambda u: (404, u, b"")
     monkeypatch.setattr(fetchmod, "_providers", lambda proxy_only=False, proxy_profile="classic": [live, dead])
     monkeypatch.setattr(fetchmod, "HERALD_QUORUM_THRESHOLD", 1)
     assert fetch("https://x/a").ok is True
+
+
+def test_fetch_quorum_rejects_zero_or_unavailable_threshold(monkeypatch):
+    dead = lambda u: (404, u, b"")
+    monkeypatch.setattr(fetchmod, "_providers", lambda proxy_only=False, proxy_profile="classic": [dead])
+    for threshold in (0, -1, 2):
+        monkeypatch.setattr(fetchmod, "HERALD_QUORUM_THRESHOLD", threshold)
+        assert fetch(f"https://x/{threshold}").ok is False
 
 
 def test_fetch_epoch_cache(monkeypatch):
@@ -60,6 +79,13 @@ def test_search_quorum_not_met(monkeypatch):
     monkeypatch.setattr(searchmod, "_providers", lambda: [has, missing])
     monkeypatch.setattr(searchmod, "HERALD_QUORUM_THRESHOLD", 2)
     assert in_index("https://x/a").in_index is False
+
+
+def test_search_quorum_rejects_zero_or_unavailable_threshold(monkeypatch):
+    monkeypatch.setattr(searchmod, "_providers", lambda: [lambda q, n: [q]])
+    for threshold in (0, -1, 2):
+        monkeypatch.setattr(searchmod, "HERALD_QUORUM_THRESHOLD", threshold)
+        assert in_index(f"https://x/{threshold}").in_index is False
 
 
 def test_search_epoch_cache(monkeypatch):

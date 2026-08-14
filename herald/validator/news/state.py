@@ -12,6 +12,10 @@ from .slashing import SlashLedger
 from .vesting import VestingLedger
 
 
+class CorruptHeraldStateError(RuntimeError):
+    """Persistent consensus state is unreadable and must be operator-recovered."""
+
+
 def _json_np_safe(o):
     """json.dump default: unbox numpy scalars (they carry a .item()) to native Python."""
     if hasattr(o, "item"):
@@ -85,5 +89,9 @@ class HeraldState:
             with open(path, "r", encoding="utf-8") as f:
                 return cls.from_dict(json.load(f))
         except Exception as e:
-            bt.logging.error(f"Corrupt Herald state at {path} ({e}); starting fresh")
-            return cls.fresh()
+            message = (
+                f"Corrupt Herald state at {path} ({e}); refusing to start fresh because doing so "
+                "would forget vesting, pool-spend, slash, and submitted-epoch history"
+            )
+            bt.logging.error(message)
+            raise CorruptHeraldStateError(message) from e

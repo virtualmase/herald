@@ -42,3 +42,12 @@ def test_snapshot_text_bounded():
     assert ClaimRecord(**BASE, snapshot_text="x" * 30_000).snapshot_text
     with pytest.raises(ValidationError):
         ClaimRecord(**BASE, snapshot_text="x" * 30_001)
+
+
+@pytest.mark.parametrize("url", [
+    "https://x:bad/path", "https://x:70000/path", "file:///etc/passwd",
+    "https://user:pass@x/path", "not-a-url",
+])
+def test_malformed_or_ambiguous_article_urls_rejected_at_model_boundary(url):
+    with pytest.raises(ValidationError):
+        ClaimRecord(**{**BASE, "article_url": url})

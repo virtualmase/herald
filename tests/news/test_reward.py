@@ -138,3 +138,39 @@ def test_claim_does_not_require_miner_alpha_stake():
         {1: [c1]}, {"hkA": onchain(c1)}, index_for({"hkA": onchain(c1)}),
         {1: "hkA"}, BRIEFS, REGISTRY, fetch_fn=live, search_fn=indexed)
     assert usd[1] == HERALD_BASE_PAYOUT_USD * HERALD_ATTR_MULT[0]
+
+
+def test_one_claim_exception_does_not_abort_other_miners():
+    bad = claim("nyt", "https://www.nytimes.com/bad", "hkA")
+    good = claim("guardian", "https://www.theguardian.com/good", "hkB")
+    commitments = {"hkA": onchain(bad), "hkB": onchain(good)}
+
+    def selective_fetch(url):
+        if url.endswith("/bad"):
+            raise ValueError("hostile claim")
+        return live(url)
+
+    usd = score_claims(
+        {1: [bad], 2: [good]}, commitments, index_for(commitments),
+        {1: "hkA", 2: "hkB"}, BRIEFS, REGISTRY,
+        fetch_fn=selective_fetch, search_fn=indexed,
+    )
+    assert usd[1] == 0.0
+    assert usd[2] > 0.0
+
+
+def test_active_commitment_evaluation_is_deduplicated_and_bounded():
+    first = claim("nyt", "https://www.nytimes.com/a", "hkA")
+    second = claim("nyt", "https://www.nytimes.com/b", "hkA")
+    calls = []
+
+    def counted_fetch(url):
+        calls.append(url)
+        return live(url)
+
+    commitments = {"hkA": onchain(first)}
+    score_claims(
+        {1: [first, first, second]}, commitments, index_for(commitments),
+        {1: "hkA"}, BRIEFS, REGISTRY, fetch_fn=counted_fetch, search_fn=indexed,
+    )
+    assert len(calls) == 1

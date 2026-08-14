@@ -1,19 +1,14 @@
-# Reverse proxy + automatic HTTPS for the Herald public API (the landing-page data source).
+# TLS proxy for the explicitly enabled legacy JSON Brief Board only.
+# Production uses the separately deployed herald-backend/Postgres service; point
+# the reverse_proxy target at that service instead when operating production.
 #
-# The brief board (uvicorn herald.services.app:app on :8093) serves the public read endpoints
-# the marketing site consumes — /public/articles, /public/leaderboard, /public/stats, /briefs,
-# /registry/outlets.json. Run it co-located with the DSV validator (which POSTs verified results
-# to it), and put this in front for TLS at herald-api.heraldmedia.ai.
+# Legacy development/migration usage:
+#   1. Set HERALD_ENABLE_LEGACY_BRIEF_BOARD=true in its dedicated env file.
+#   2. docker compose --profile legacy up -d legacy_brief_board
+#   3. caddy run --config deploy/herald-api.Caddyfile
 #
-# Usage:
-#   1) Run the service (pm2 or compose), e.g.:
-#        HERALD_CORS_ORIGINS=https://heraldmedia.ai ./scripts/run_brief_board.sh
-#      or:  docker compose --profile services up -d brief_board
-#   2) Install Caddy, point this Caddyfile at it, reload:
-#        caddy run --config deploy/herald-api.Caddyfile
-#   3) Set the site's NEXT_PUBLIC_HERALD_API_URL=https://herald-api.heraldmedia.ai and rebuild.
-#
-# CORS is handled by the app (HERALD_CORS_ORIGINS); Caddy only terminates TLS + proxies.
+# The application owns CORS policy. Caddy terminates TLS, bounds request bodies,
+# and proxies to the loopback-only published service port.
 
 herald-api.heraldmedia.ai {
 	encode gzip

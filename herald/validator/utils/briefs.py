@@ -3,11 +3,36 @@ import bittensor as bt
 from datetime import datetime, timezone, timedelta
 from diskcache import Cache
 import os
+import time
 from threading import Lock
 import atexit
 from herald.validator.utils.config import HERALD_BRIEFS_ENDPOINT, VEST_EPOCHS, CACHE_DIRS
 from herald.validator.utils.error_handling import log_and_raise_api_error
 from herald.validator.news.signed_briefs import verify_briefs
+
+
+def _cached_items_if_fresh(cached):
+    """Return cached items only while the signed envelope would still be fresh."""
+    if cached is None:
+        return None
+    # Backward-compatible local/dev caches did not carry envelope metadata. Never trust those when
+    # signature enforcement is configured.
+    if not isinstance(cached, dict) or "items" not in cached:
+        signed = bool(os.getenv("HERALD_BRIEFS_PUBKEY")) or (
+            os.getenv("HERALD_REQUIRE_SIGNED_BRIEFS", "false").lower() == "true"
+        )
+        return None if signed else cached
+    max_age = int(os.getenv("HERALD_BRIEFS_MAX_AGE", "900"))
+    if max_age <= 0:
+        return cached["items"]
+    signed_at = cached.get("signed_at")
+    cached_at = cached.get("cached_at")
+    freshness_time = signed_at if isinstance(signed_at, (int, float)) else cached_at
+    if not isinstance(freshness_time, (int, float)):
+        return None
+    if abs(time.time() - freshness_time) > max_age:
+        return None
+    return cached["items"]
 
 class BriefsCache:
     _instance = None
@@ -104,12 +129,16 @@ def get_briefs(all: bool = False, now: datetime = None):
             filtered_briefs = briefs_list
 
         # Store the successful API response in cache
-        cache.set(cache_key, filtered_briefs)
+        cache.set(cache_key, {
+            "items": filtered_briefs,
+            "signed_at": briefs_data.get("signed_at"),
+            "cached_at": time.time(),
+        })
         return filtered_briefs
 
     except requests.exceptions.RequestException as e:
         # Try to return cached data if available
-        cached_briefs = cache.get(cache_key)
+        cached_briefs = _cached_items_if_fresh(cache.get(cache_key))
         if cached_briefs is not None:
             bt.logging.warning("Using cached briefs due to API error")
             return cached_briefs

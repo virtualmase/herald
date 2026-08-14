@@ -91,6 +91,20 @@ def evaluate_article(
     if not fr.ok:
         return _reject(claim, "url_not_live", evidence)
 
+    # A listed outlet may expose an open redirect. The fetched bytes are eligible only when the
+    # terminal URL still belongs to the same signed-registry outlet (including section rules).
+    # Otherwise an attacker could claim an allowlisted redirect and serve arbitrary off-domain
+    # content. Provider adapters must return an independently observed terminal URL; a provider
+    # that omits it fails closed before reaching this check.
+    final_url = getattr(fr, "final_url", None) or claim.article_url
+    try:
+        final_outlet = registry.lookup(final_url)
+    except (TypeError, ValueError):
+        final_outlet = None
+    evidence["final_url"] = final_url
+    if final_outlet is None or final_outlet.outlet_id != outlet.outlet_id:
+        return _reject(claim, "redirect_outlet_mismatch", evidence)
+
     # Snapshot anchoring: the claim carries the page's extracted text; verify it against OUR source
     # once (fuzzy), then run the content checks on the identical snapshot bytes so all validators
     # grade the same input. The anchor DIRECTION depends on the outlet's fetch strategy:

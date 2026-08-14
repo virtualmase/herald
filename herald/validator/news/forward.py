@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import os
 import time
 
@@ -160,8 +161,15 @@ async def forward(self):
         return
 
     bt.logging.info(f"Herald forward pass at step {self.step} (consensus {_CONSENSUS_FP})")
+    state_checkpoint = None
+    scores_checkpoint = None
     try:
         state = _state(self)
+        # Scoring mutates several ledgers before the signed snapshot is published. Keep an in-memory
+        # transaction checkpoint so publication/storage failure retries the exact epoch from the
+        # exact prior state instead of silently consuming vesting or pool budget.
+        state_checkpoint = copy.deepcopy(state.to_dict())
+        scores_checkpoint = self.scores.copy()
         commit_index, vesting, slash = state.commit_index, state.vesting, state.slash
         block = self.subtensor.get_current_block()
         network = getattr(self.subtensor, "network", None) or getattr(
@@ -197,7 +205,7 @@ async def forward(self):
                 )
                             if authority else load_registry())
                 hotkey_by_uid = {uid: self.metagraph.hotkeys[uid] for uid in uids}
-                publish_snapshot(results_endpoint, build_epoch_snapshot(
+                published = publish_snapshot(results_endpoint, build_epoch_snapshot(
                     vesting, [], state.pool_spent, {}, weights, uids, hotkey_by_uid,
                     network=network, netuid=self.config.netuid,
                     validator_hotkey=self.wallet.hotkey.ss58_address,
@@ -205,6 +213,8 @@ async def forward(self):
                     registry_version=registry.version_id, registry_hash=registry.content_hash,
                     consensus=_CONSENSUS_FP,
                 ), self.wallet.hotkey)
+                if not published:
+                    raise RuntimeError("signed empty-epoch snapshot was not accepted")
             path = _state_path(self)
             if path:
                 state.save(path)
@@ -381,7 +391,7 @@ async def forward(self):
                 registry_version=registry.version_id,
                 consensus=_CONSENSUS_FP,
             ))
-            publish_snapshot(results_endpoint, build_epoch_snapshot(
+            published = publish_snapshot(results_endpoint, build_epoch_snapshot(
                 vesting, briefs, state.pool_spent, usd_by_uid, weights, uids, hotkey_by_uid,
                 network=network,
                 netuid=self.config.netuid,
@@ -393,11 +403,20 @@ async def forward(self):
                 registry_hash=registry.content_hash,
                 consensus=_CONSENSUS_FP,
             ), self.wallet.hotkey)
+            if not published:
+                raise RuntimeError("signed epoch snapshot was not accepted")
 
         path = _state_path(self)
         if path:
             state.save(path)
     except Exception as e:
+        if state_checkpoint is not None:
+            try:
+                self.herald_state = HeraldState.from_dict(state_checkpoint)
+                if scores_checkpoint is not None:
+                    self.scores[...] = scores_checkpoint
+            except Exception as rollback_error:
+                bt.logging.error(f"Herald scoring rollback failed: {rollback_error}")
         bt.logging.error(f"Error in Herald forward pass: {e}")
 
     time.sleep(VALIDATOR_WAIT)

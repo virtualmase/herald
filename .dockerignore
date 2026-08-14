@@ -10,6 +10,5 @@ secrets/
 .terraform/
 terraform.tfstate*
 *.tfvars
-tests/
 .github/
 docs/

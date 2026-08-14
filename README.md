@@ -60,11 +60,25 @@ the templates under `deploy/`. With `HERALD_PRODUCTION=true`, neuron startup fai
 non-mainnet scope, simulator/local endpoints, unsigned feeds or registries, missing provider
 credentials, consensus-fingerprint drift, or a missing live registry anchor.
 
+The hardened Compose path runs as a non-root user with a read-only root filesystem. On first boot,
+use `deploy/docker-compose.wallet-files.yml` to import only the operational hotkey and public key
+files into a persistent volume; never place a coldkey private key in the container or `.env`.
+See `docs/miner.md`, `docs/validator.md`, `docs/cloud-deployment.md`, and
+`docs/key-custody.md`. The custody guide adds an ephemeral-wallet mode in which cloud identity
+hydrates only the operational hotkey into tmpfs; Codex and the neuron host never receive a coldkey.
+
 Miner admission is paid through Bittensor's non-refundable subnet registration burn. Herald does
 not require an additional per-claim miner bond or owner-managed escrow.
 
 ## Tests
 
 ```bash
-python -m pytest -q
+pip install -r requirements-test.txt
+python -m pytest -q --disable-socket --allow-unix-socket
+
+# Full launch gate: explicit image builds, networkless tests, no neuron startup.
+./scripts/audit_launch_readiness.sh
+
+# Repeat with cached images and no registry access:
+./scripts/audit_launch_readiness.sh --no-build
 ```

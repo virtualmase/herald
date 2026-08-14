@@ -1,7 +1,8 @@
 import typing
+from urllib.parse import urlsplit
 
 import bittensor as bt
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 # A miner controls its entire ClaimSynapse response, so bound every collection/number: the
 # validator parses the whole body before its per-miner slice, and an unbounded list (or a
@@ -39,6 +40,23 @@ class ClaimRecord(BaseModel):
     # Claim-time snapshot of the article's extracted text. Validators anchor it against their
     # own fetch, then run the content checks on these identical bytes so the fleet agrees.
     snapshot_text: typing.Optional[str] = Field(default=None, max_length=MAX_SNAPSHOT_TEXT)
+
+    @field_validator("article_url")
+    @classmethod
+    def validate_article_url(cls, value: str) -> str:
+        """Reject malformed or ambiguous fetch targets at the untrusted model boundary."""
+        try:
+            parts = urlsplit(value.strip())
+            port = parts.port  # Accessing .port validates its numeric form and range.
+        except (TypeError, ValueError) as exc:
+            raise ValueError("article_url is malformed") from exc
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            raise ValueError("article_url must be an absolute HTTP(S) URL")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("article_url must not contain user information")
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError("article_url port is out of range")
+        return value.strip()
 
 
 class ClaimSynapse(bt.Synapse):

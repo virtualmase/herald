@@ -1,4 +1,6 @@
-from herald.validator.news.state import HeraldState
+import pytest
+
+from herald.validator.news.state import CorruptHeraldStateError, HeraldState
 
 
 def test_fresh_state_is_empty():
@@ -54,11 +56,11 @@ def test_load_missing_file_returns_fresh(tmp_path):
     assert s.vesting.active_article_ids() == []
 
 
-def test_load_corrupt_file_returns_fresh(tmp_path):
+def test_load_corrupt_file_fails_closed(tmp_path):
     path = tmp_path / "herald_state.json"
     path.write_text("{ this is not valid json")
-    s = HeraldState.load(str(path))  # must not raise / wedge
-    assert s.vesting.active_article_ids() == []
+    with pytest.raises(CorruptHeraldStateError, match="refusing to start fresh"):
+        HeraldState.load(str(path))
 
 
 def test_save_is_atomic_no_partial_temp(tmp_path):

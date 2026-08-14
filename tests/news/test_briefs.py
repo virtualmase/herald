@@ -77,3 +77,22 @@ def test_api_error_falls_back_to_cache(monkeypatch):
 
     monkeypatch.setattr(briefsmod.requests, "get", boom)
     assert briefsmod.get_briefs(now=now)[0]["id"] == "s1"  # served from cache
+
+
+def test_stale_signed_brief_cache_is_not_used(monkeypatch):
+    fake = briefsmod.BriefsCache.get_cache()
+    fake.set("briefs_False", {
+        "items": [{"id": "stale", "kind": "standing"}],
+        "signed_at": 100,
+        "cached_at": 100,
+    })
+    monkeypatch.setenv("HERALD_REQUIRE_SIGNED_BRIEFS", "true")
+    monkeypatch.setenv("HERALD_BRIEFS_PUBKEY", "11" * 32)
+    monkeypatch.setenv("HERALD_BRIEFS_MAX_AGE", "900")
+    monkeypatch.setattr(briefsmod.time, "time", lambda: 2000)
+    monkeypatch.setattr(
+        briefsmod.requests, "get",
+        lambda *a, **k: (_ for _ in ()).throw(requests.exceptions.ConnectTimeout("offline")),
+    )
+    with pytest.raises(Exception):
+        briefsmod.get_briefs()

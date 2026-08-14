@@ -25,7 +25,11 @@ from abc import ABC, abstractmethod
 from herald.utils.config import check_config, add_args, config
 from herald.utils.misc import ttl_get_block
 from herald import __spec_version__ as spec_version
-from herald.production import validate_neuron_environment, validate_registry_anchor
+from herald.production import (
+    validate_live_validator_readiness,
+    validate_neuron_environment,
+    validate_registry_anchor,
+)
 
 
 class BaseNeuron(ABC):
@@ -109,6 +113,7 @@ class BaseNeuron(ABC):
             self.wallet.hotkey.ss58_address
         )
         if self.neuron_type == "ValidatorNeuron":
+            validate_live_validator_readiness(self.metagraph, self.uid)
             validate_registry_anchor(
                 self.subtensor,
                 self.config.netuid,
