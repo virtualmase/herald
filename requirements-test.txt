@@ -1,0 +1,2 @@
+# Test-only controls. Runtime dependencies remain in requirements.txt.
+pytest-socket==0.7.0

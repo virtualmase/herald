@@ -111,16 +111,36 @@ WALLET_NAME=herald_miner
 HOTKEY_NAME=m1
 AXON_EXTERNAL_IP=<your-public-ip>
 AXON_EXTERNAL_PORT=8091
-HERALD_CLAIM_STORE=/var/lib/herald/claims.json
+HERALD_CLAIM_STORE=/var/lib/herald/data/claims.json
 # The subnet's canonical backend feed (operator-provided):
 HERALD_BRIEFS_ENDPOINT=https://api.heraldmedia.ai/api/v2/validator/briefs
 DISABLE_AUTO_UPDATE=true
 ```
 
-### 5.3 Run the miner neuron (serves your reveals)
+### 5.3 Import the operational wallet once
+
+The container never needs the coldkey private file. Keep that key offline. For the first boot,
+mount the hotkey, hotkey public file, and `coldkeypub.txt` as Compose secrets; the entrypoint copies
+them into the persistent `miner_wallet` volume with restrictive permissions. Source these three
+files from the wallet you created on the secure host:
+
 ```bash
-# Docker (default compose service):
-docker compose up -d --build miner
+export HERALD_HOTKEY_FILE=/secure/herald/wallets/herald_miner/hotkeys/m1
+export HERALD_HOTKEYPUB_FILE=/secure/herald/wallets/herald_miner/hotkeys/m1pub.txt
+export HERALD_COLDKEYPUB_FILE=/secure/herald/wallets/herald_miner/coldkeypub.txt
+
+docker compose -f docker-compose.yml -f deploy/docker-compose.wallet-files.yml \
+  up -d --build miner
+unset HERALD_HOTKEY_FILE HERALD_HOTKEYPUB_FILE HERALD_COLDKEYPUB_FILE
+```
+
+Do not point any of those variables at `coldkey`, and do not append key bytes to `.env`. On later
+boots the existing wallet volume wins, so the secret-file override is unnecessary.
+
+### 5.4 Run the miner neuron (serves your reveals)
+```bash
+# Docker after first boot:
+docker compose up -d miner
 docker compose logs -f miner
 
 # or bare-metal:
@@ -128,6 +148,8 @@ python neurons/miner.py --netuid 69 --wallet.name herald_miner --wallet.hotkey m
   --axon.external_ip <public-ip> --neuron.disable_auto_update
 ```
 Keep this running — if a validator can't pull your reveal, your claim can't be scored.
+Compose runs the image as UID 10001 with a read-only root filesystem and marks the service healthy
+only after its Axon accepts TCP connections on port 8091.
 
 ---
 

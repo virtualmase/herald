@@ -95,7 +95,8 @@ def in_index(article_url: str, epoch=None) -> SearchResult:
         if any(canonicalize(l) == target for l in links):
             matched_in += 1
 
-    in_idx = matched_in >= min(HERALD_QUORUM_THRESHOLD, len(providers))
+    quorum_valid = 1 <= HERALD_QUORUM_THRESHOLD <= len(providers)
+    in_idx = quorum_valid and matched_in >= HERALD_QUORUM_THRESHOLD
     result = SearchResult(
         in_index=in_idx,
         query=target,

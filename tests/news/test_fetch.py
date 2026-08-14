@@ -27,9 +27,13 @@ def test_scrapingbee_base_is_configurable(monkeypatch):
 
     def fake_get(base, params=None, headers=None, timeout=None):
         captured.update(base=base, params=params, headers=headers)
-        return SimpleNamespace(status_code=200, content=b"x" * 600)
+        return SimpleNamespace(status_code=200, content=b"x" * 600,
+                               headers=fetchmod.httpx.Headers({
+                                   "Spb-Resolved-Url": "http://localhost:9100/reuters/slug",
+                               }))
 
     monkeypatch.setattr(fetchmod.httpx, "get", fake_get)
+    monkeypatch.setattr(fetchmod, "is_safe_fetch_url", lambda _url: True)
     status, _, _ = fetchmod._scrapingbee_get("http://localhost:9100/reuters/slug")
     assert status == 200
     assert captured["base"] == "http://localhost:9100/scrapingbee/api/v1"
@@ -51,12 +55,60 @@ def test_scrapingbee_fetch_profiles(monkeypatch, profile, expected):
 
     def fake_get(_base, params=None, headers=None, timeout=None):
         captured.update(params=params, headers=headers)
-        return SimpleNamespace(status_code=200, content=b"x" * 600)
+        return SimpleNamespace(status_code=200, content=b"x" * 600,
+                               headers=fetchmod.httpx.Headers({
+                                   "Spb-Resolved-Url": "https://example.com/story",
+                               }))
 
     monkeypatch.setattr(fetchmod.httpx, "get", fake_get)
+    monkeypatch.setattr(fetchmod, "is_safe_fetch_url", lambda _url: True)
     fetchmod._scrapingbee_get("https://example.com/story", profile=profile)
     assert captured["params"] == {"url": "https://example.com/story", **expected}
     assert captured["headers"] == {"Authorization": "Bearer sim"}
+
+
+def test_scrapingbee_requires_observed_terminal_url(monkeypatch):
+    monkeypatch.setattr(fetchmod, "SCRAPINGBEE_API_KEY", "sim")
+    monkeypatch.setattr(
+        fetchmod.httpx, "get",
+        lambda *a, **k: SimpleNamespace(
+            status_code=200, content=b"x" * 600, headers=fetchmod.httpx.Headers(),
+        ),
+    )
+    with pytest.raises(ValueError, match="missing Spb-resolved-url"):
+        fetchmod._scrapingbee_get("https://example.com/story")
+
+
+def test_scrapingbee_rejects_malformed_terminal_url(monkeypatch):
+    monkeypatch.setattr(fetchmod, "SCRAPINGBEE_API_KEY", "sim")
+    monkeypatch.setattr(
+        fetchmod.httpx, "get",
+        lambda *a, **k: SimpleNamespace(
+            status_code=200, content=b"x" * 600,
+            headers=fetchmod.httpx.Headers({"Spb-Resolved-Url": "::::"}),
+        ),
+    )
+    with pytest.raises(ValueError, match="malformed resolved URL"):
+        fetchmod._scrapingbee_get("https://example.com/story")
+
+
+def test_scrapingbee_returns_case_insensitive_same_outlet_terminal_url(monkeypatch):
+    monkeypatch.setattr(fetchmod, "SCRAPINGBEE_API_KEY", "sim")
+    monkeypatch.setattr(fetchmod, "is_safe_fetch_url", lambda _url: True)
+    monkeypatch.setattr(
+        fetchmod.httpx, "get",
+        lambda *a, **k: SimpleNamespace(
+            status_code=200, content=b"x" * 600,
+            headers=fetchmod.httpx.Headers({
+                "SpB-ReSoLvEd-UrL": "https://www.nytimes.com/final#fragment",
+            }),
+        ),
+    )
+    status, final_url, _body = fetchmod._scrapingbee_get(
+        "https://www.nytimes.com/start"
+    )
+    assert status == 200
+    assert final_url == "https://www.nytimes.com/final"
 
 
 def _stub(monkeypatch, status, body):

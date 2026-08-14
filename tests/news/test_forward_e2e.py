@@ -197,6 +197,45 @@ async def test_empty_trusted_brief_feed_clears_scores(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_snapshot_publish_failure_rolls_back_epoch_state_and_scores(monkeypatch):
+    monkeypatch.setattr(fwd, "get_briefs", lambda now=None: [])
+    monkeypatch.setattr(fwd, "get_all_uids", lambda self: [0, 1])
+    monkeypatch.setattr(fwd, "get_commitments_with_block", lambda *a, **k: {})
+    monkeypatch.setattr(fwd, "load_registry", lambda *a, **k: SimpleNamespace(
+        version_id=1, content_hash="a" * 48,
+    ))
+    monkeypatch.setattr(fwd, "publish_snapshot", lambda *a, **k: False)
+    monkeypatch.setattr(fwd, "publish_results", lambda *a, **k: None)
+    monkeypatch.setenv("HERALD_RESULTS_ENDPOINT", "https://board.example")
+
+    original_scores = np.array([0.25, 0.75], dtype=np.float32)
+    self = SimpleNamespace(
+        step=0,
+        config=SimpleNamespace(netuid=69, neuron=SimpleNamespace(moving_average_alpha=0.6)),
+        subtensor=SimpleNamespace(
+            get_current_block=lambda: 1000,
+            get_timestamp=lambda b: datetime(2026, 1, 1, tzinfo=timezone.utc),
+        ),
+        metagraph=SimpleNamespace(
+            hotkeys={0: "reserve", 1: "hkA"}, axons={0: 0, 1: 1},
+            alpha_stake={0: 0.0, 1: 5000.0},
+        ),
+        wallet=SimpleNamespace(hotkey=SimpleNamespace(ss58_address="validator")),
+        uid=7,
+        scores=original_scores.copy(),
+    )
+
+    def update_scores(rewards, uids):
+        self.scores[...] = rewards
+
+    self.update_scores = update_scores
+    await fwd.forward(self)
+
+    assert self.herald_state.last_scored_epoch == -1
+    assert self.scores == pytest.approx(original_scores)
+
+
+@pytest.mark.asyncio
 async def test_forward_caps_client_brief_at_reward_pool(monkeypatch):
     monkeypatch.setattr(fwd, "get_briefs", lambda now=None: [{"id": "b1", "kind": "client", "reward_pool": 100.0}])
     monkeypatch.setattr(fwd, "get_all_uids", lambda self: [0, 1])

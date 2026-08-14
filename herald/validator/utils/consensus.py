@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 
+from herald import __spec_version__
 from herald.validator.utils import config as cfg
 
 
@@ -16,6 +17,7 @@ def _enabled(name: str) -> bool:
 
 def consensus_params() -> dict:
     return {
+        "spec_version": __spec_version__,
         # epochs / timing
         "epoch_len": cfg.EPOCH_LEN,
         "vest_epoch_len": cfg.VEST_EPOCH_LEN,
@@ -31,6 +33,11 @@ def consensus_params() -> dict:
         "no_search_floor": cfg.HERALD_NO_SEARCH_FLOOR,
         "emission_mode": "participant_normalized_v1",
         "max_articles_per_miner": cfg.HERALD_MAX_ARTICLES_PER_MINER,
+        # Security-critical verification semantics are intentionally fingerprinted.  A rolling
+        # deployment must not let validators using the old redirect/quorum/claim-selection rules
+        # silently produce weights alongside validators using the hardened rules.
+        "verification_rules": "redirect-outlet+dns-pin+content-quorum-v2",
+        "max_claims_per_active_commitment": 1,
         # Explicitly version the removal of per-claim miner bonding. Older validators omit this
         # key and therefore advertise a different fingerprint instead of silently disagreeing.
         "miner_bond_required": False,
@@ -54,6 +61,7 @@ def consensus_params() -> dict:
         "dispute_window": cfg.HERALD_DISPUTE_WINDOW_EPOCHS,
         # outside-data providers (the set + quorum are consensus per RUNBOOK)
         "quorum_threshold": cfg.HERALD_QUORUM_THRESHOLD,
+        "fetch_quorum_agreement": "terminal-host+5gram-containment-0.8-v1",
         "search_top_n": cfg.HERALD_SEARCH_TOP_N,
         "min_body_bytes": cfg.HERALD_MIN_BODY_BYTES,
         "max_body_bytes": cfg.HERALD_MAX_BODY_BYTES,

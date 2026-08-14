@@ -4,12 +4,20 @@ from types import SimpleNamespace
 from herald.commit import commit_hash, encode
 from herald.evidence import clean_evidence, evidence_hash
 from herald.validator.news.oracle import evaluate_article
+from herald.validator.news import fetch as fetchmod
+from herald.validator.news.fetch import fetch_article
 from herald.validator.news.registry import OutletRegistry
 from herald.validator.utils.config import HERALD_ATTR_MULT, HERALD_BASE_PAYOUT_USD
 
 REGISTRY = OutletRegistry.from_dict({
     "version_id": 1,
     "outlets": [{"outlet_id": "nyt", "tier": 1, "domains": ["www.nytimes.com"]}],
+})
+PROXY_REGISTRY = OutletRegistry.from_dict({
+    "version_id": 1,
+    "outlets": [{
+        "outlet_id": "nyt", "tier": 1, "domains": ["www.nytimes.com"], "fetch": "proxy",
+    }],
 })
 BRIEF = {"id": "b1"}
 
@@ -157,6 +165,64 @@ def test_dead_url_rejected_without_search_call():
                          search_fn=lambda u: called.append(u))
     assert not r.passed and r.reason == "url_not_live" and r.usd == 0.0
     assert called == []  # early-exit: search never runs
+
+
+def test_cross_outlet_redirect_is_rejected_before_content_checks():
+    c = make_claim()
+    redirected = lambda _url: SimpleNamespace(
+        ok=True, status=200, text_hash="h", body_len=2000,
+        final_url="https://attacker.example/fake", text="A normal report.",
+    )
+    r = evaluate_article(c, onchain_for(c), REGISTRY, BRIEF,
+                         fetch_fn=redirected, search_fn=indexed)
+    assert not r.passed and r.reason == "redirect_outlet_mismatch"
+
+
+def _proxy_response(monkeypatch, resolved_url):
+    fetchmod._cache.clear()
+    monkeypatch.setattr(fetchmod, "SCRAPINGBEE_API_KEY", "sim")
+    monkeypatch.setattr(fetchmod, "HERALD_QUORUM_THRESHOLD", 1)
+    monkeypatch.setattr(fetchmod, "is_safe_fetch_url", lambda _url: True)
+    headers = ({"Spb-Resolved-Url": resolved_url} if resolved_url is not None else {})
+    monkeypatch.setattr(
+        fetchmod.httpx, "get",
+        lambda *a, **k: SimpleNamespace(
+            status_code=200,
+            content=(b"A normal news report about world events. " * 30),
+            headers=fetchmod.httpx.Headers(headers),
+        ),
+    )
+
+
+def test_proxy_terminal_url_same_outlet_is_accepted_by_oracle(monkeypatch):
+    _proxy_response(monkeypatch, "https://www.nytimes.com/final")
+    c = make_claim()
+    r = evaluate_article(
+        c, onchain_for(c), PROXY_REGISTRY, BRIEF,
+        fetch_fn=lambda url: fetch_article(url, PROXY_REGISTRY), search_fn=indexed,
+    )
+    assert r.passed
+    assert r.evidence["final_url"] == "https://www.nytimes.com/final"
+
+
+def test_proxy_cross_domain_terminal_url_is_rejected_by_oracle(monkeypatch):
+    _proxy_response(monkeypatch, "https://attacker.example/fake")
+    c = make_claim()
+    r = evaluate_article(
+        c, onchain_for(c), PROXY_REGISTRY, BRIEF,
+        fetch_fn=lambda url: fetch_article(url, PROXY_REGISTRY), search_fn=indexed,
+    )
+    assert not r.passed and r.reason == "redirect_outlet_mismatch"
+
+
+def test_proxy_missing_terminal_url_fails_closed_before_oracle(monkeypatch):
+    _proxy_response(monkeypatch, None)
+    c = make_claim()
+    r = evaluate_article(
+        c, onchain_for(c), PROXY_REGISTRY, BRIEF,
+        fetch_fn=lambda url: fetch_article(url, PROXY_REGISTRY), search_fn=indexed,
+    )
+    assert not r.passed and r.reason == "url_not_live"
 
 
 def test_not_indexed_pays_the_search_floor():

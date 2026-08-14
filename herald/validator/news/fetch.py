@@ -2,11 +2,12 @@
 
 import hashlib
 import ipaddress
+import itertools
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -22,14 +23,28 @@ from .url import canonicalize
 
 
 def _ip_blocked(ip_str: str) -> bool:
-    ip = ipaddress.ip_address(ip_str)
-    return (ip.is_private or ip.is_loopback or ip.is_link_local
-            or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+    # An allowlist is safer than trying to enumerate every special-use range.  In particular,
+    # shared carrier space (100.64/10) is neither ``private`` nor Internet-routable and must not
+    # become an SSRF path into provider infrastructure.
+    return not ipaddress.ip_address(ip_str).is_global
 
 
 def _resolve_ips(host: str):
     import socket
     return [info[4][0] for info in socket.getaddrinfo(host, None)]
+
+
+def _public_ips(host: str) -> list[str]:
+    """Resolve once, reject mixed public/private answers, and return stable connection targets."""
+    try:
+        # Literal IPs do not need DNS and must still pass the same address policy.
+        ipaddress.ip_address(host)
+        ips = [host]
+    except ValueError:
+        ips = _resolve_ips(host)
+    if not ips or any(_ip_blocked(ip) for ip in ips):
+        raise ValueError(f"unsafe fetch host: {host}")
+    return sorted(set(ips), key=lambda value: (ipaddress.ip_address(value).version, value))
 
 
 def is_safe_fetch_url(url: str) -> bool:
@@ -47,14 +62,10 @@ def is_safe_fetch_url(url: str) -> bool:
     if HERALD_ALLOW_LOCAL_FETCH:
         return True  # local-sim testing only: loopback/private allowed (never set this in prod)
     try:
-        return not _ip_blocked(host)  # literal IP
-    except ValueError:
-        pass
-    try:
-        ips = _resolve_ips(host)
+        _public_ips(host)
     except Exception:
         return False  # unresolvable -> block
-    return bool(ips) and all(not _ip_blocked(ip) for ip in ips)
+    return True
 
 _HEADERS = {"User-Agent": "HeraldValidator/1.0 (+https://heraldmedia.ai)"}
 _SKIP_TAGS = {"script", "style", "noscript"}
@@ -261,24 +272,76 @@ class FetchResult:
     topic_text: str = None
 
 
+def _authority(parts) -> str:
+    host = parts.hostname or ""
+    bracketed = f"[{host}]" if ":" in host else host
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("malformed fetch port") from exc
+    default = (parts.scheme == "http" and port in (None, 80)) or (
+        parts.scheme == "https" and port in (None, 443)
+    )
+    return bracketed if default else f"{bracketed}:{port}"
+
+
+def _pinned_url(parts, ip: str) -> str:
+    bracketed = f"[{ip}]" if ":" in ip else ip
+    port = parts.port
+    netloc = bracketed if port is None else f"{bracketed}:{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+
+
 def _http_get(url: str):
-    # Follow redirects manually so each hop is SSRF-checked BEFORE we connect to it,
-    # and stream the body so a huge response can't exhaust memory.
+    # Pin each connection to an already-approved public IP. The original hostname remains in Host
+    # and TLS SNI, so certificate verification still authenticates the publisher while a DNS answer
+    # cannot change between policy validation and connect (the classic SSRF rebinding TOCTOU).
     current = url
-    for _ in range(5):
-        if not is_safe_fetch_url(current):
-            raise ValueError(f"unsafe fetch target: {current}")
-        with httpx.stream("GET", current, follow_redirects=False, timeout=20.0, headers=_HEADERS) as r:
-            if r.is_redirect and r.next_request is not None:
-                current = str(r.next_request.url)
-                continue
-            chunks, total = [], 0
-            for chunk in r.iter_bytes():
-                chunks.append(chunk)
-                total += len(chunk)
-                if total >= HERALD_MAX_BODY_BYTES:
-                    break
-            return r.status_code, str(r.url), b"".join(chunks)[:HERALD_MAX_BODY_BYTES]
+    # Disable keep-alive reuse because redirect hops can change hostname while sharing an IP; each
+    # hop needs a fresh TLS handshake against its own SNI identity.
+    limits = httpx.Limits(max_keepalive_connections=0)
+    with httpx.Client(
+        follow_redirects=False, timeout=20.0, trust_env=False, limits=limits,
+    ) as client:
+        for _ in range(5):
+            parts = urlsplit(current)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise ValueError(f"unsafe fetch target: {current}")
+            if HERALD_ALLOW_LOCAL_FETCH:
+                ips = _resolve_ips(parts.hostname)
+            else:
+                ips = _public_ips(parts.hostname)
+
+            last_error = None
+            for ip in ips:
+                headers = {**_HEADERS, "Host": _authority(parts)}
+                extensions = {"sni_hostname": parts.hostname}
+                try:
+                    with client.stream(
+                        "GET", _pinned_url(parts, ip), headers=headers, extensions=extensions,
+                    ) as r:
+                        if r.is_redirect:
+                            location = r.headers.get("location")
+                            if not location:
+                                raise ValueError("redirect response missing Location")
+                            current = urljoin(current, location)
+                            break
+                        chunks, total = [], 0
+                        for chunk in r.iter_bytes():
+                            chunks.append(chunk)
+                            total += len(chunk)
+                            if total >= HERALD_MAX_BODY_BYTES:
+                                break
+                        return r.status_code, current, b"".join(chunks)[:HERALD_MAX_BODY_BYTES]
+                except httpx.HTTPError as exc:
+                    last_error = exc
+                    continue
+            else:
+                if last_error is not None:
+                    raise last_error
+                raise ValueError(f"no safe address available for {current}")
+            # A redirect broke the IP loop; validate and connect to its logical URL next.
+            continue
     raise ValueError("too many redirects")
 
 
@@ -302,7 +365,20 @@ def _scrapingbee_get(url: str, profile: str = "classic"):
         headers={"Authorization": f"Bearer {SCRAPINGBEE_API_KEY}"},
         timeout=45.0,
     )
-    return r.status_code, url, r.content[:HERALD_MAX_BODY_BYTES]
+    # ScrapingBee follows redirects remotely.  Its documented response header is therefore the
+    # only trustworthy terminal URL available to this adapter.  Require it, canonicalize it, and
+    # apply the address policy again; the oracle subsequently checks that it is still in the same
+    # signed-registry outlet as the claimed URL.
+    resolved_url = r.headers.get("spb-resolved-url")
+    if not resolved_url:
+        raise ValueError("ScrapingBee response missing Spb-resolved-url")
+    try:
+        final_url = canonicalize(resolved_url)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("ScrapingBee returned malformed resolved URL") from exc
+    if not is_safe_fetch_url(final_url):
+        raise ValueError("ScrapingBee returned unsafe resolved URL")
+    return r.status_code, final_url, r.content[:HERALD_MAX_BODY_BYTES]
 
 
 def _providers(proxy_only: bool = False, proxy_profile: str = "classic"):
@@ -320,8 +396,48 @@ def _providers(proxy_only: bool = False, proxy_profile: str = "classic"):
     return providers
 
 
+def _agreement_text(body: bytes) -> set[str]:
+    html = body.decode("utf-8", "ignore")
+    text = (_extract_article_text(html) or _extract_text(html)).lower()
+    # Word shingles ignore harmless markup/spacing while making unrelated challenge, redirect, or
+    # attacker bodies unable to satisfy a multi-provider quorum merely by returning HTTP 200.
+    # Bound agreement memory independently of the response byte cap; a crafted body with millions
+    # of one-character words must not create a comparably large shingle set.
+    words = [match.group(0) for match in itertools.islice(
+        re.finditer(r"[a-z0-9]+", text), 20_000,
+    )]
+    if len(words) < 5:
+        return set(words)
+    return {" ".join(words[i:i + 5]) for i in range(len(words) - 4)}
+
+
+def _same_content(left: bytes, right: bytes) -> bool:
+    a, b = _agreement_text(left), _agreement_text(right)
+    if not a or not b:
+        return False
+    return len(a & b) / min(len(a), len(b)) >= 0.8
+
+
+def _agreeing_live_results(live: list, threshold: int) -> list:
+    if threshold == 1:
+        return live
+    best = []
+    for seed in live:
+        seed_host = (urlsplit(seed[1]).hostname or "").removeprefix("www.").lower()
+        group = [row for row in live if (
+            (urlsplit(row[1]).hostname or "").removeprefix("www.").lower() == seed_host
+            and _same_content(seed[2], row[2])
+        )]
+        if len(group) > len(best):
+            best = group
+    return best if len(best) >= threshold else []
+
+
 def fetch(url: str, epoch=None, proxy_only: bool = False, proxy_profile: str = "classic") -> FetchResult:
-    canon = canonicalize(url)
+    try:
+        canon = canonicalize(url)
+    except (TypeError, ValueError):
+        return FetchResult(False, 0, "", "", 0)
     cache_key = (canon, epoch, proxy_only, proxy_profile)
     if epoch is not None and cache_key in _cache:
         return _cache[cache_key]
@@ -348,8 +464,12 @@ def fetch(url: str, epoch=None, proxy_only: bool = False, proxy_profile: str = "
             pass
 
     live = [r for r in results if r[0] == 200 and len(r[2]) >= HERALD_MIN_BODY_BYTES]
-    ok = len(live) >= min(HERALD_QUORUM_THRESHOLD, len(providers))
-    if live:
+    quorum_valid = 1 <= HERALD_QUORUM_THRESHOLD <= len(providers)
+    agreeing = (_agreeing_live_results(live, HERALD_QUORUM_THRESHOLD)
+                if quorum_valid else [])
+    ok = len(agreeing) >= HERALD_QUORUM_THRESHOLD if quorum_valid else False
+    candidates = agreeing if ok else live
+    if candidates:
         # Deterministic body choice among live providers: prefer one with a parseable publish
         # date (a cookie-walled direct fetch often lacks the metas a proxy provider sees), then
         # the largest extracted text. max() keeps the FIRST maximum, so ties resolve by the
@@ -358,7 +478,7 @@ def fetch(url: str, epoch=None, proxy_only: bool = False, proxy_profile: str = "
             h = item[2].decode("utf-8", "ignore")
             return (1 if _parse_published_ts(h) is not None else 0, len(_extract_text(h)))
 
-        status, final_url, body = max(live, key=_rank)
+        status, final_url, body = max(candidates, key=_rank)
     else:
         status, final_url, body = results[0] if results else (0, canon, b"")
 
@@ -371,7 +491,7 @@ def fetch(url: str, epoch=None, proxy_only: bool = False, proxy_profile: str = "
         body_len=len(body),
         text=_extract_text(html),
         article_text=_extract_article_text(html) or None,
-        providers_live=len(live),
+        providers_live=len(agreeing),
         published_ts=_parse_published_ts(html),
         author=_parse_author(html),
     )

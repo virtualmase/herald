@@ -1,0 +1,47 @@
+# Cloud-custodied runtime wallet. The source files must be materialized by the
+# host's instance role into a root-owned tmpfs before Compose starts. Unlike the
+# first-boot wallet overlay, the wallet itself is also tmpfs and must be
+# rehydrated on every container start.
+services:
+  miner:
+    environment:
+      HOTKEY_FILE: /run/secrets/herald_hotkey
+      HOTKEYPUB_FILE: /run/secrets/herald_hotkeypub
+      COLDKEYPUB_FILE: /run/secrets/herald_coldkeypub
+    volumes:
+      - type: tmpfs
+        target: /var/lib/herald/wallets
+        tmpfs:
+          size: 16777216
+          # The mount root must be traversable by UID 10001. entrypoint.sh's 0077 umask creates
+          # the actual wallet/name directories and private file as 0700/0600 inside this isolated
+          # single-process container tmpfs.
+          mode: 511
+    secrets:
+      - herald_hotkey
+      - herald_hotkeypub
+      - herald_coldkeypub
+
+  validator:
+    environment:
+      HOTKEY_FILE: /run/secrets/herald_hotkey
+      HOTKEYPUB_FILE: /run/secrets/herald_hotkeypub
+      COLDKEYPUB_FILE: /run/secrets/herald_coldkeypub
+    volumes:
+      - type: tmpfs
+        target: /var/lib/herald/wallets
+        tmpfs:
+          size: 16777216
+          mode: 511
+    secrets:
+      - herald_hotkey
+      - herald_hotkeypub
+      - herald_coldkeypub
+
+secrets:
+  herald_hotkey:
+    file: "${HERALD_HOTKEY_FILE:?set HERALD_HOTKEY_FILE to a root-owned tmpfs hotkey file}"
+  herald_hotkeypub:
+    file: "${HERALD_HOTKEYPUB_FILE:?set HERALD_HOTKEYPUB_FILE to a root-owned tmpfs hotkey public file}"
+  herald_coldkeypub:
+    file: "${HERALD_COLDKEYPUB_FILE:?set HERALD_COLDKEYPUB_FILE to a root-owned tmpfs coldkey public file}"

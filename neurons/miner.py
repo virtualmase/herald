@@ -9,6 +9,7 @@ import bittensor as bt
 from herald.base.miner import BaseMinerNeuron
 from herald.miner.claim_store import ClaimStore
 from herald.protocol import ClaimRecord, ClaimSynapse
+from herald.production import validate_neuron_environment
 from core.auto_update import run_auto_update
 
 
@@ -20,6 +21,18 @@ class Miner(BaseMinerNeuron):
         store_path = os.getenv(
             "HERALD_CLAIM_STORE",
             os.path.join(self.config.neuron.full_path, "claims.json"),
+        )
+        # BaseNeuron validates environment-backed settings before constructing chain objects.  Run
+        # the miner check again with parsed CLI values so a command-line override cannot re-enable
+        # dev mode/auto-update or announce a private address after that first preflight.
+        validate_neuron_environment(
+            self.neuron_type,
+            getattr(self.config.subtensor, "network", ""),
+            self.config.netuid,
+            dev_mode=self.config.dev_mode,
+            disable_auto_update=self.config.neuron.disable_auto_update,
+            external_ip=getattr(self.config.axon, "external_ip", None),
+            claim_store=store_path,
         )
         self.claim_store = ClaimStore(store_path)
         if self.config.dev_mode:

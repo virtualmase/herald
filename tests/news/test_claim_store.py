@@ -20,6 +20,8 @@ def test_active_claims_only_after_url_set(tmp_path):
     onchain = store.add(**REC)
     assert store.active_claims() == []
     store.set_article_url(onchain, "https://www.nytimes.com/a")
+    assert store.active_claims() == []  # durable locally, but not served before chain success
+    store.activate_commitment(onchain)
     active = store.active_claims()
     assert len(active) == 1 and active[0]["article_url"] == "https://www.nytimes.com/a"
 
@@ -28,6 +30,7 @@ def test_reload_from_disk(tmp_path):
     path = str(tmp_path / "claims.json")
     onchain = ClaimStore(path).add(**REC)
     ClaimStore(path).set_article_url(onchain, "https://www.nytimes.com/a")
+    ClaimStore(path).activate_commitment(onchain)
     assert len(ClaimStore(path).active_claims()) == 1
 
 
@@ -38,6 +41,7 @@ def test_active_claims_hot_reloads_external_changes(tmp_path):
 
     onchain = cli_store.add(**REC)
     cli_store.set_article_url(onchain, "https://www.nytimes.com/hot-reload")
+    cli_store.activate_commitment(onchain)
 
     assert serving_store.active_claims()[0]["article_url"].endswith("/hot-reload")
 
@@ -47,6 +51,7 @@ def test_active_claims_notices_removed_store(tmp_path):
     store = ClaimStore(path)
     onchain = store.add(**REC)
     store.set_article_url(onchain, "https://www.nytimes.com/a")
+    store.activate_commitment(onchain)
     assert len(store.active_claims()) == 1
 
     os.unlink(path)
@@ -117,3 +122,33 @@ def test_claim_snapshot_stored_and_reimported(tmp_path):
     dst = ClaimStore(str(tmp_path / "dst.json"))
     dst.import_record({**rec, "onchain": onchain})
     assert dst.get(onchain)["snapshot_text"] == "Extracted article text."
+
+
+def test_only_chain_activated_commitment_is_served(tmp_path):
+    store = ClaimStore(str(tmp_path / "claims.json"))
+    first = store.add(**REC)
+    store.set_article_url(first, "https://www.nytimes.com/first")
+    store.activate_commitment(first)
+
+    second = store.add(**{**REC, "brief_id": "b2"})
+    store.set_article_url(second, "https://www.nytimes.com/second")
+    assert store.active_claims()[0]["article_url"].endswith("/first")
+
+    store.activate_commitment(second)
+    assert store.active_claims()[0]["article_url"].endswith("/second")
+    assert store.get(first)["slot_state"] == "superseded"
+
+
+def test_ambiguous_legacy_store_fails_closed(tmp_path):
+    import json
+    import pytest
+
+    path = tmp_path / "claims.json"
+    path.write_text(json.dumps({
+        "a": {**REC, "nonce": "a", "article_url": "https://x/a"},
+        "b": {**REC, "nonce": "b", "article_url": "https://x/b"},
+    }), encoding="utf-8")
+
+    from herald.miner.claim_store import ClaimLifecycleError
+    with pytest.raises(ClaimLifecycleError, match="multiple unresolved"):
+        ClaimStore(str(path)).active_claims()
